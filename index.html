@@ -1,0 +1,1337 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小鲸鱼的房间 · 本地可跑版</title>
+<style>
+  :root { --brightness: 1; --ambient: #ffffff; --sun: .3; --lamp: 0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+         background: radial-gradient(120% 120% at 50% 0%, #17203a 0%, #0c111b 70%);
+         color: #e8eefb; font: 15px/1.6 "Microsoft YaHei", system-ui, sans-serif; }
+  /* 宽度封顶 1180：不管屏幕多大，房间都是一样大 */
+  .wrap { width: 100%; padding: 0; }
+  .stage { position: relative; width: 100%; height: 100vh; height: 100svh;
+           display: grid; place-items: center; }
+  /* 房间尺寸：占宽 74%、高度不超过 80%，再封个 1500 上限 */
+  .art { position: relative; width: min(74vw, 120vh, 1500px); aspect-ratio: 3 / 2;
+         isolation: isolate; overflow: hidden; border-radius: 18px; background: #222b3d;
+         box-shadow: 0 24px 60px rgba(0,0,0,.45), inset 0 0 0 1px rgba(160,190,240,.07); }
+  .art > .base, .art > svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .art > .base { object-fit: cover; }
+  .base { filter: brightness(var(--brightness)) saturate(var(--saturation, 1)); transition: filter 4s; }
+  /* ① 修复：色罩必须不吃点击，否则热区永远点不到 */
+  .color-cast { fill: var(--ambient); opacity: .18; mix-blend-mode: soft-light; transition: fill 4s; pointer-events: none; }
+  
+  /* 台灯光：一张高斯光晕图，没有半径边界 */
+  .lamps { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+           pointer-events: none; opacity: 0; transition: opacity .8s; }
+  .rain, .snow { pointer-events: none; transition: opacity .6s; }
+  /* 窗外一层不跟着 CSS filter 走：亮度已经写进每个时段的天空色里，
+     叠 filter 反而会让 SVG 蒙版层的合成偏暗 */
+  #outside, #glassFx { pointer-events: none; }
+  #skyTop { stop-color: var(--sky-top, #79b4ec); transition: stop-color 4s; }
+  #skyBot { stop-color: var(--sky-bot, #dceffc); transition: stop-color 4s; }
+  .moonGroup { opacity: var(--moon, 0); transition: opacity 4s; }
+  .stars { opacity: var(--star, 0); transition: opacity 4s; }
+  .frost { opacity: var(--frost, 0); transition: opacity 1.6s; }
+  /* 鲸鱼娘：透明 webm，锚点在她脚下（left/top 是脚的位置） */
+  .girl { position: absolute; z-index: 3; height: 34%; width: auto;
+          transform: translate(-50%, -100%); pointer-events: auto; cursor: pointer;
+          filter: drop-shadow(0 8px 16px rgba(0,0,0,.35));
+          transition: left .7s cubic-bezier(.4,0,.2,1), top .7s cubic-bezier(.4,0,.2,1),
+                      height .7s cubic-bezier(.4,0,.2,1); }
+  /* 台词气泡：出现在她头顶 */
+  .say { position: absolute; z-index: 6; max-width: 268px; padding: 9px 12px;
+         background: rgba(10,16,28,.9); border: 1px solid rgba(150,185,240,.28);
+         border-radius: 12px; color: #dfe9fb; font-size: 12.5px; line-height: 1.7;
+         transform: translate(-50%, -100%); opacity: 0; transition: opacity .22s;
+         pointer-events: none; }
+  .say::after { content: ""; position: absolute; left: 50%; bottom: -6px;
+                transform: translateX(-50%) rotate(45deg); width: 10px; height: 10px;
+                background: rgba(10,16,28,.9);
+                border-right: 1px solid rgba(150,185,240,.28);
+                border-bottom: 1px solid rgba(150,185,240,.28); }
+  .say.on { opacity: 1; }
+  .say .src { display: block; margin-top: 6px; font-size: 11px; color: #8fa6c8; }
+  .placing .girl { transition: none !important; cursor: move;
+                   outline: 2px dashed rgba(150,190,240,.75); outline-offset: 2px; }
+  /* 地板反光：翻转的亮部映在地上 */
+  .sheen { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+           pointer-events: none; z-index: 1; opacity: .9; filter: blur(1.2px); }
+
+  /* 轻微摆动：同一张底图再叠一层，用蒙版只露出窗帘 / 绿植 */
+  .sway { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+          pointer-events: none; z-index: 1;
+          -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+          -webkit-mask-size: 100% 100%; mask-size: 100% 100%; }
+  .sway-curtain { -webkit-mask-image: url(assets/sway-curtain.png); mask-image: url(assets/sway-curtain.png);
+                  transform-origin: 50% 0; animation: swayC 11s ease-in-out infinite; }
+  .sway-plants  { -webkit-mask-image: url(assets/sway-plants.png);  mask-image: url(assets/sway-plants.png);
+                  transform-origin: 50% 60%; animation: swayP 8s ease-in-out infinite; }
+  @keyframes swayC { 0%, 100% { transform: translateX(0) skewX(0deg); }
+                     50%      { transform: translateX(2.5px) skewX(.18deg); } }
+  @keyframes swayP { 0%, 100% { transform: rotate(0deg); }
+                     50%      { transform: rotate(.22deg); } }
+
+  /* 阳光里的浮尘 */
+  .dust { pointer-events: none; opacity: 0; transition: opacity 2.5s; }
+  .dust { filter: blur(.3px); }
+  .mote { animation-name: moteFloat; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+  @keyframes moteFloat { 0%, 100% { transform: translate(0, 0); }
+                         50%      { transform: translate(7px, -12px); } }
+
+  /* 墙上的今日便签 */
+  .notecard { position: absolute; left: 18px; top: 96px; z-index: 6; width: 148px;
+              padding: 14px 12px 11px; border-radius: 3px;
+              background: linear-gradient(160deg, #f6efdd 0%, #e8dcc3 100%);
+              color: #4a4034; font-size: 11.5px; line-height: 1.72;
+              transform: rotate(-1.6deg); transform-origin: 50% 0;
+              box-shadow: 0 6px 14px rgba(0,0,0,.32), inset 0 0 0 1px rgba(255,255,255,.35);
+              cursor: pointer; user-select: none; }
+  .notecard::before { content: ""; position: absolute; top: -7px; left: 50%;
+                      width: 44px; height: 14px; margin-left: -22px;
+                      background: rgba(228,232,240,.55); border: 1px solid rgba(255,255,255,.5);
+                      transform: rotate(-2deg); border-radius: 1px; }
+  .notecard b { font-weight: 600; color: #3a3126; }
+  .notecard .date { display: block; font-size: 10.5px; color: #8a7c66;
+                    padding-bottom: 5px; margin-bottom: 5px;
+                    border-bottom: 1px dashed rgba(120,100,70,.35); }
+  .notecard .row { display: flex; justify-content: space-between; }
+  .notecard .row span:last-child { font-variant-numeric: tabular-nums; }
+
+  /* 倒数日 */
+  .countdown { position: absolute; left: 18px; top: 52px; z-index: 6; cursor: pointer;
+               padding: 5px 12px; border-radius: 999px; font-size: 12px; color: #dce8fb;
+               background: rgba(9,14,25,.6); border: 1px solid rgba(150,185,240,.2);
+               backdrop-filter: blur(8px); }
+  .countdown.off { color: #8fa6c8; opacity: .65; }
+  .cd-edit { position: absolute; left: 18px; top: 90px; z-index: 7; display: none;
+             padding: 10px; border-radius: 12px; background: rgba(10,16,28,.94);
+             border: 1px solid rgba(150,185,240,.28); }
+  .cd-edit input { display: block; margin-bottom: 6px; background: rgba(8,14,26,.6);
+                   color: #e8eefb; border: 1px solid rgba(140,180,240,.22);
+                   border-radius: 8px; font: inherit; font-size: 12px; padding: 5px 8px; width: 168px; }
+  .cd-edit .row { display: flex; gap: 6px; }
+  .cd-edit button { flex: 1; padding: 5px 0; font-size: 12px; border-radius: 8px; }
+  .hz { fill: transparent; cursor: pointer; }
+  /* 悬停不要露出矩形：用径向渐变，到矩形边缘正好透明 */
+  .hz:hover { fill: url(#hzGlow); }
+  .hint { position: absolute; pointer-events: none; padding: 4px 9px; border-radius: 8px; background: rgba(8,14,26,.82);
+          font-size: 12px; opacity: 0; transition: opacity .15s; white-space: nowrap; z-index: 3; }
+  .status { position: absolute; left: 18px; top: 16px; z-index: 6; padding: 5px 12px; border-radius: 999px;
+            background: rgba(8,13,24,.72); border: 1px solid rgba(150,185,240,.22);
+            backdrop-filter: blur(8px); font-size: 12px; color: #dce8fb; letter-spacing: .02em; }
+  .drawer { position: absolute; width: 260px; background: rgba(12,20,36,.94); border: 1px solid rgba(113,175,252,.3);
+            border-radius: 12px; padding: 14px 16px; display: none; z-index: 4; }
+  .drawer h4 { margin: 0 0 4px; font-size: 15px; }
+  .drawer .sub { color: #8fa6c8; font-size: 12px; margin-bottom: 10px; }
+  .drawer .kv { display: flex; justify-content: space-between; font-size: 13px; padding: 3px 0; color: #cfdcf2; }
+  .drawer .x { position: absolute; right: 10px; top: 8px; cursor: pointer; color: #8fa6c8; font-size: 16px; }
+  /* 书架抽屉：名言 + 待办 */
+  .lib { width: 330px; }
+  .lib .bk { font-size: 15px; color: #eaf2ff; }
+  .lib .au { font-size: 12px; color: #8fa6c8; margin: 2px 0 10px; }
+  .lib .q { font-size: 13px; line-height: 1.75; color: #cfdcf2; padding: 5px 0 5px 10px;
+            border-left: 2px solid rgba(113,175,252,.32); margin-bottom: 8px; }
+  .lib .mini { padding: 5px 12px; font-size: 12px; border-radius: 10px; }
+  .lib .lib-foot { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+  .lib .cnt { margin-left: auto; }
+  .lib textarea { width: 100%; margin-top: 6px; background: rgba(8,14,26,.6); color: #e8eefb;
+                  border: 1px solid rgba(140,180,240,.22); border-radius: 10px; font: inherit;
+                  font-size: 12.5px; padding: 7px 9px; resize: vertical; }
+  .lib textarea:focus { outline: none; border-color: rgba(140,180,240,.5); }
+  .lib #bf-title, .lib #bf-author { width: 100%; margin-top: 6px; }
+  .lib #bf-title { margin-top: 0; }
+  .lib .del-book { margin-left: 8px; font-size: 11px; font-weight: 400; color: #6f84a4; cursor: pointer; }
+  .lib .del-book:hover { color: #ff9a9a; }
+  .lib .cnt { font-size: 11px; color: #7d93b4; }
+  .lib .todo-new { display: flex; gap: 6px; margin-bottom: 8px; }
+  .lib input[type=text] { flex: 1; min-width: 0; background: rgba(8,14,26,.6);
+            border: 1px solid rgba(140,180,240,.22); border-radius: 10px; color: #e8eefb;
+            font: inherit; font-size: 12.5px; padding: 6px 9px; }
+  .lib input[type=text]:focus { outline: none; border-color: rgba(140,180,240,.5); }
+  .lib ul { list-style: none; margin: 0; padding: 0; max-height: 190px; overflow: auto; }
+  .lib li { display: flex; align-items: center; gap: 8px; padding: 5px 2px; font-size: 12.5px;
+            color: #cfdcf2; border-bottom: 1px solid rgba(113,175,252,.1); }
+  .lib li.done span { color: #7186a6; text-decoration: line-through; }
+  .lib li input[type=checkbox] { accent-color: #4b8ae0; }
+  .lib li span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lib li .del { cursor: pointer; color: #6f84a4; font-size: 14px; padding: 0 3px; }
+  .lib li .del:hover { color: #ff9a9a; }
+  .lib .empty { color: #7186a6; font-size: 12px; padding: 12px 0; text-align: center; }
+  .lib .stat { color: #7d93b4; font-size: 11.5px; margin-top: 8px; text-align: right; }
+  .focus-note { font-size: 10.5px; color: #7d93b4; text-align: center; margin-top: 3px; }
+
+  /* 控制栏：左右各一条竖栏，默认安静，鼠标上去才完全显形 */
+  .rail { position: absolute; top: 50%; transform: translateY(-50%); z-index: 5;
+          display: flex; flex-direction: column; gap: 6px; padding: 12px 10px;
+          border-radius: 18px; background: rgba(9,14,25,.34);
+          border: 1px solid rgba(150,185,240,.14); backdrop-filter: blur(8px);
+          box-shadow: 0 12px 32px rgba(0,0,0,.3);
+          opacity: .82; transition: opacity .25s; }
+  .rail-left { left: 16px; }
+  .rail-right { right: 16px; }
+  .rail:hover, .rail:focus-within { opacity: 1; }
+  /* 全屏开关 */
+  .fs { position: absolute; right: 16px; top: 16px; z-index: 6; width: 34px; height: 34px;
+        display: grid; place-items: center; border-radius: 12px; cursor: pointer;
+        background: rgba(9,14,25,.5); border: 1px solid rgba(150,185,240,.16);
+        color: #b7c8e2; font-size: 15px; opacity: .55; transition: opacity .2s; }
+  .fs:hover { opacity: 1; }
+  .rail-cap { font-size: 10.5px; letter-spacing: .14em; color: #7d93b4; text-align: center; margin-bottom: 2px; }
+  .rail-sep { height: 1px; background: rgba(113,175,252,.16); margin: 7px 2px; }
+  .rail button { width: 100%; padding: 7px 0; font-size: 12.5px; border-radius: 12px;
+                 background: rgba(38,74,132,.34); border-color: rgba(140,180,240,.28); }
+  @media (max-width: 900px) {
+    .art { width: 92vw; }
+    .rail { top: auto; bottom: 14px; transform: none; flex-direction: row; flex-wrap: wrap; justify-content: center; }
+    .rail-left { left: 12px; right: 12px; }
+    .rail-right { left: 12px; right: 12px; bottom: 72px; }
+    .rail button { width: auto; padding: 7px 14px; }
+    .rail-cap, .rail-sep { display: none; }
+  }
+  button { background: rgba(47,111,208,.22); color: #cfe2ff; border: 1px solid rgba(113,175,252,.35);
+           border-radius: 16px; padding: 6px 13px; font-size: 13px; cursor: pointer; font-family: inherit; }
+  button.on { background: rgba(113,175,252,.42); color: #fff; }
+  .calib .hz { fill: rgba(255,90,90,.18); stroke: #ff9a9a; stroke-width: 2; stroke-dasharray: 6 4; cursor: move; }
+  .calib .hz.sel { fill: rgba(255,205,90,.22); stroke: #ffd166; stroke-width: 3; }
+  .grip { fill: #ffd166; stroke: #16202f; stroke-width: 3; }
+  #grip-layer { display: none; }
+  /* 阳光落在玻璃上的一层暖光；强度跟太阳高度走，夜里自动归零 */
+  /* 阳光：烤成位图后再叠，避开 SVG 渐变 + 混合模式的渲染问题 */
+  .beam { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+          pointer-events: none;
+          opacity: 0; transition: opacity 4s; }
+  .sunGlow { opacity: calc(var(--sun, 0) * .45); transition: opacity 4s; }
+  .calib #grip-layer { display: block; }
+  .calib .hint { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="stage">
+    <nav class="rail rail-left" aria-label="时间">
+      <span class="rail-cap">时间</span>
+      <button data-period="dawn">清晨</button>
+      <button data-period="noon">中午</button>
+      <button data-period="afternoon">下午</button>
+      <button data-period="night">晚间</button>
+      <span class="rail-sep"></span>
+      <button id="btn-auto" class="on">跟随时间</button>
+    </nav>
+
+    <div class="art" id="art" data-lamp="off">
+    <img class="base" src="assets/sample-room.png" alt="等距房间底图">
+    <img class="sway sway-curtain" src="assets/sample-room.png" alt="">
+    <img class="sway sway-plants" src="assets/sample-room.png" alt="">
+    <img class="sheen" src="assets/floor-sheen.png" alt="">
+    <svg viewBox="0 0 1536 1024" preserveAspectRatio="xMidYMid slice" id="svg">
+      <defs>
+
+        <!-- 窗外天空：上下两端颜色由 JS 按时段插值 -->
+
+        <linearGradient id="skyG" x1="0" y1="0" x2="0" y2="1">
+          <stop id="skyTop" offset="0" stop-color="#79b4ec"/>
+          <stop id="skyBot" offset="1" stop-color="#dceffc"/>
+        </linearGradient>
+
+        <!-- 玻璃：整体反光 + 一道斜向高光 -->
+        <linearGradient id="glassG" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0"  stop-color="#ffffff" stop-opacity=".17"/>
+          <stop offset=".5" stop-color="#ffffff" stop-opacity=".02"/>
+          <stop offset="1"  stop-color="#ffffff" stop-opacity=".07"/>
+        </linearGradient>
+        <linearGradient id="sheenG" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0"   stop-color="#ffffff" stop-opacity="0"/>
+          <stop offset=".42" stop-color="#ffffff" stop-opacity=".18"/>
+          <stop offset=".52" stop-color="#ffffff" stop-opacity=".05"/>          <stop offset="1"   stop-color="#ffffff" stop-opacity="0"/>
+        </linearGradient>
+
+        <!-- 阳光：从窗玻璃下沿射进来，越往屋里越淡 -->
+
+        <!-- 窗玻璃的精确形状：从底图抠出来的蒙版，斜边和家具遮挡都在里面。
+             换自己的底图后，用 tools/make-glass-mask.py 重新生成 assets/glass-mask.png -->
+        <mask id="glassMask" maskUnits="userSpaceOnUse" x="0" y="0" width="1536" height="1024" style="mask-type:alpha">
+          <image href="assets/glass-mask.png" x="0" y="0" width="1536" height="1024" preserveAspectRatio="none"/>
+        </mask>
+        <!-- 热区悬停：到矩形边缘正好透明，看不出方框 -->
+        <radialGradient id="hzGlow" cx="50%" cy="50%" r="50%">
+          <stop offset="0"   stop-color="#ffffff" stop-opacity=".16"/>
+          <stop offset="55%" stop-color="#ffffff" stop-opacity=".08"/>
+          <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+
+      <!-- ③ 天色 / 阳光 / 台灯光：由 JS 改 CSS 变量，底图本身不动 -->
+      <rect class="color-cast" width="1536" height="1024"/>
+      <!-- ① 窗外：天空 / 远山 / 树 / 月亮星星 / 雨雪 —— 全部只在玻璃范围内出现 -->
+      <g id="outside" mask="url(#glassMask)">
+        <rect x="820" y="30" width="520" height="650" fill="url(#skyG)"/>
+
+        <g id="scenery">
+          <!-- 远山（越远越淡） -->
+          <path d="M820 160 L880 192 L940 184 L1000 214 L1060 206 L1120 238 L1180 230 L1240 262 L1310 254 L1330 700 L820 700 Z"
+                fill="#b7cbe4" opacity=".55"/>
+          <!-- 近山 -->
+          <path d="M820 206 L880 238 L940 230 L1000 260 L1060 252 L1120 284 L1180 276 L1240 308 L1310 300 L1330 700 L820 700 Z"
+                fill="#9db4d2" opacity=".6"/>
+          <!-- 山顶积雪 -->
+          <path d="M820 206 L880 238 L940 230 L1000 260 L1060 252 L1120 284 L1180 276 L1240 308 L1310 300 L1310 330 L1240 338 L1180 306 L1120 314 L1060 282 L1000 290 L940 260 L880 268 L820 236 Z"
+                fill="#ffffff" opacity=".45"/>
+          <!-- 雪原 -->
+          <path d="M820 330 L1330 470 L1330 700 L820 700 Z" fill="#ffffff" opacity=".2"/>
+          <!-- 松树 -->
+          <g fill="#8aa2c4" opacity=".55">
+            <path d="M980 214 L996 258 L964 258 Z"/>
+            <path d="M1040 230 L1055 272 L1025 272 Z"/>
+            <path d="M1120 258 L1136 302 L1104 302 Z"/>
+            <path d="M1206 282 L1222 326 L1190 326 Z"/>
+          </g>
+          <!-- 月亮（夜里才亮） -->
+          <g class="moonGroup">
+            <circle cx="1216" cy="277" r="42" fill="#fdf3d8" opacity=".16"/>
+            <circle cx="1216" cy="277" r="19" fill="#fdf8e8"/>
+          </g>
+          <!-- 星星（夜里才亮），坐标都落在玻璃里 -->
+          <g class="stars" fill="#ffffff">
+            <circle cx="900" cy="129" r="1.8"/><circle cx="940" cy="165" r="1.4"/>
+            <circle cx="960" cy="182" r="2.0"/><circle cx="1010" cy="170" r="1.5"/>
+            <circle cx="1030" cy="201" r="1.7"/><circle cx="1060" cy="237" r="1.3"/>
+            <circle cx="1100" cy="220" r="1.8"/><circle cx="1150" cy="266" r="1.5"/>
+            <circle cx="1170" cy="242" r="2.0"/><circle cx="1190" cy="237" r="1.4"/>
+            <circle cx="1240" cy="287" r="1.6"/><circle cx="1280" cy="333" r="1.8"/>
+          </g>
+        </g>
+
+        <!-- 雨 / 雪：在玻璃后面下 -->
+        <g class="rain" id="rain"></g>
+        <g class="snow" id="snow"></g>
+      </g>
+
+      <!-- ② 玻璃本身的反光（盖在窗外景物前面） -->
+      <g id="glassFx" mask="url(#glassMask)">
+        <rect x="820" y="30" width="520" height="650" fill="url(#glassG)"/>
+        <path class="sheen" d="M900 520 L1120 60 L1230 60 L1010 520 Z" fill="url(#sheenG)"/>
+        <rect class="frost" x="820" y="30" width="520" height="650" fill="#ffffff"/>
+        <ellipse class="sunGlow" cx="1160" cy="380" rx="210" ry="140" fill="#ffe3bd"/>
+      </g>
+
+
+      <!-- ④ 热区 -->
+
+      <!-- 阳光里的浮尘 -->
+      <g class="dust" id="dust"></g>
+
+      <g id="hz-layer"></g>
+
+      <!-- ⑤ 标注手柄（拖四角改大小，只在标注模式显示） -->
+      <g id="grip-layer"></g>
+    </svg>
+    <img class="beam" src="assets/beam.png" alt="">
+    <img class="lamps" src="assets/lamps.png" alt="">
+
+    <div class="drawer lib" id="lib">
+      <span class="x" id="lib-x">×</span>
+      <h4>书架</h4>
+      <div id="bk-body">
+        <div class="bk" id="bk-title">—</div>
+        <div class="au"><span id="bk-author">—</span><b class="del-book" id="btn-del-book" style="display:none">删掉这本</b></div>
+        <div id="bk-quotes"></div>
+      </div>
+      <div id="book-form" style="display:none">
+        <input type="text" id="bf-title" placeholder="书名，比如 百年孤独" maxlength="30">
+        <input type="text" id="bf-author" placeholder="作者（可留空）" maxlength="24">
+        <textarea id="bf-quotes" rows="3" placeholder="名言，一行一句"></textarea>
+        <div class="lib-foot">
+          <button class="mini" id="bf-save">保存</button>
+          <button class="mini" id="bf-cancel">取消</button>
+        </div>
+      </div>
+      <div class="lib-foot">
+        <button class="mini" id="btn-next-book">换一本</button>
+        <button class="mini" id="btn-add-book">＋ 添加</button>
+        <span class="cnt" id="bk-count"></span>
+      </div>
+    </div>
+
+    <div class="drawer lib" id="todo">
+      <span class="x" id="todo-x">×</span>
+      <h4>待办</h4>
+      <div class="todo-new">
+        <input type="text" id="todo-input" placeholder="加一条待办，回车确认" maxlength="40">
+        <button class="mini" id="todo-add">加入</button>
+      </div>
+      <ul id="todo-list"></ul>
+      <div class="stat" id="todo-stat"></div>
+    </div>
+
+    <div class="notecard" id="notecard" title="今天的真实状态（点一下刷新）"></div>
+    <div class="countdown off" id="countdown" title="点一下设置倒数日">＋ 倒数日</div>
+    <div class="cd-edit" id="cd-edit">
+      <input type="text" id="cd-label" placeholder="名称，比如 纪念日" maxlength="12">
+      <input type="date" id="cd-date">
+      <div class="row"><button id="cd-save">保存</button><button id="cd-cancel">取消</button></div>
+    </div>
+    <button class="fs" id="btn-fs" title="全屏 / 退出全屏">⛶</button>
+    <div class="status" id="status">—</div>
+    <div class="hint" id="hint"></div>
+    <video class="girl" id="girl" muted loop playsinline preload="auto"></video>
+    <div class="say" id="say"></div>
+    <div class="drawer" id="drawer">
+      <span class="x" id="drawer-x">×</span>
+      <h4 id="d-title">—</h4>
+      <div class="sub" id="d-sub"></div>
+      <div id="d-body"></div>
+    </div>
+  </div>
+
+    <nav class="rail rail-right" aria-label="环境">
+      <span class="rail-cap">环境</span>
+      <button data-weather="clear">晴</button>
+      <button data-weather="rain">雨</button>
+      <button data-weather="snow">雪</button>
+      <span class="rail-sep"></span>
+      <button id="btn-lamp">开灯</button>
+      <span class="rail-sep"></span>
+      <button id="btn-calib">标注模式</button>
+      <button id="btn-place">摆放她</button>
+      <button id="btn-feed">喂她</button>
+      <span class="rail-sep"></span>
+      <button id="btn-focus">专注</button>
+      <div class="focus-note" id="focus-note">今日 0 分</div>
+    </nav>
+  </div>
+</div>
+
+<script src="classics.js?v=3"></script>
+<script src="room-data.js?v=3"></script>
+<script>
+/* ───────── 1. 时间与天气 ───────── */
+const periods = [
+  { id:'dawn',      label:'清晨', hour:6,  ambient:'#b9c9e6', brightness:0.92, sun:0.35,
+    sky:['#a2b8d4','#f6e4cc'], moon:0.15, star:0.10, beamMul:1 },
+  { id:'noon',      label:'中午', hour:12, ambient:'#ffffff', brightness:1.00, sun:0.10,
+    sky:['#a9cdf5','#e8f4ff'], moon:0,    star:0,    beamMul:1 },
+  { id:'afternoon', label:'下午', hour:16, ambient:'#ffe0c0', brightness:0.97, sun:0.55,
+    sky:['#a6c6ea','#ffdfb8'], moon:0,    star:0,    beamMul:0 },
+  { id:'night',     label:'晚间', hour:20, ambient:'#2a3760', brightness:0.72, sun:0,
+    sky:['#1a2742','#33456b'], moon:0.95, star:0.85, beamMul:1 },
+];
+const weathers = { clear:{label:'晴天', brightness:1.00}, rain:{label:'雨天', brightness:0.93}, snow:{label:'雪天', brightness:0.97} };
+const lerp = (a,b,t) => a + (b-a)*t;
+const mixHex = (a,b,t) => {
+  const p = h => [1,3,5].map(i => parseInt(h.slice(i,i+2),16));
+  const A = p(a), B = p(b);
+  return '#' + A.map((v,i) => Math.round(lerp(v,B[i],t)).toString(16).padStart(2,'0')).join('');
+};
+// 在相邻两档之间按小时插值 —— 天色因此是连续走的，不是四张图硬切
+function resolve(hour) {
+  const list = [...periods].sort((x,y)=>x.hour-y.hour);
+  const ext = [...list, {...list[0], hour:list[0].hour + 24}];
+  for (let i=0;i<ext.length-1;i++) {
+    const a = ext[i], b = ext[i+1];
+    const h = hour < a.hour ? hour + 24 : hour;
+    if (h >= a.hour && h <= b.hour) {
+      const t = (h - a.hour) / (b.hour - a.hour);
+      return {
+        id: t < .5 ? a.id : b.id,
+        ambient: mixHex(a.ambient, b.ambient, t),
+        brightness: lerp(a.brightness, b.brightness, t),
+        sun: lerp(a.sun, b.sun, t),
+        noSun: t < .5 ? a.noSun : b.noSun,
+        sky: [mixHex(a.sky[0], b.sky[0], t), mixHex(a.sky[1], b.sky[1], t)],
+        moon: lerp(a.moon, b.moon, t),
+        star: lerp(a.star, b.star, t),
+        beamMul: lerp(a.beamMul ?? 1, b.beamMul ?? 1, t),
+      };
+    }
+  }
+  return { ...list[0] };
+}
+
+/* ───────── 2. 渲染 ───────── */
+const art = document.getElementById('art');
+const svg = document.getElementById('svg');
+let weather = 'clear', auto = true, manualPeriod = null, lampOn = false;
+let currentPeriodId = 'noon';
+
+function paint(hour) {
+  const s = resolve(hour);
+  const w = weathers[weather];
+  art.style.setProperty('--brightness', (s.brightness * w.brightness * (lampOn ? .94 : 1)).toFixed(3));
+  art.style.setProperty('--ambient', s.ambient);
+  art.style.setProperty('--sun', s.noSun ? 0 : (s.sun * .8).toFixed(2));
+  const lampEl = document.querySelector('.lamps');
+  if (lampEl) lampEl.style.opacity = lampOn ? 1 : 0;
+  art.style.setProperty('--saturation', weather === 'snow' ? .9 : 1);
+  art.style.setProperty('--sky-top', s.sky[0]);
+  art.style.setProperty('--sky-bot', s.sky[1]);
+  art.style.setProperty('--moon', s.moon.toFixed(2));
+  art.style.setProperty('--star', s.star.toFixed(2));
+  art.style.setProperty('--frost', weather === 'snow' ? 0.16 : 0);
+  const beamEl = document.querySelector('.beam');
+  if (beamEl) beamEl.style.opacity = (s.noSun ? 0 : s.sun * 1.15 * s.beamMul).toFixed(3);
+  const dustEl = document.getElementById('dust');
+  if (dustEl) dustEl.style.opacity = (s.noSun ? 0 : Math.min(1, 0.35 + s.sun * 1.4)).toFixed(3);
+  document.getElementById('rain').style.opacity = weather === 'rain' ? 1 : 0;
+  document.getElementById('snow').style.opacity = weather === 'snow' ? 1 : 0;
+  currentPeriodId = s.id;
+  if (typeof applyAutoPose === 'function') applyAutoPose(s.id);
+  const label = periods.find(p => p.id === s.id)?.label || '—';
+  document.getElementById('status').textContent = `${label} · ${w.label}${lampOn ? ' · 灯亮' : ''}`;
+}
+function repaint() {
+  const hour = auto ? new Date().getHours() + new Date().getMinutes()/60
+                    : periods.find(p => p.id === manualPeriod).hour;
+  paint(hour);
+}
+
+/* 天气粒子：只生成在「玻璃的那条斜向带」里，再由蒙版兜底 */
+function particles() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const rain = document.getElementById('rain'), snow = document.getElementById('snow');
+  const top  = x => 0.4 * x - 268.8;   // 玻璃上沿（斜边）
+  const sill = x => 0.422 * x - 98;    // 玻璃下沿（被桌子挡，估个大概）
+  const pick = () => {
+    const x = 850 + Math.random() * 460;
+    const t = 0.06 + Math.random() * 0.88;
+    return [x, top(x) + t * (sill(x) - top(x))];
+  };
+  for (let i = 0; i < 110; i++) {
+    const l = document.createElementNS(NS, 'line');
+    const [x, y] = pick();
+    l.setAttribute('x1', x); l.setAttribute('y1', y);
+    l.setAttribute('x2', x - 4); l.setAttribute('y2', y + 22);
+    l.setAttribute('stroke', '#dbe8f4'); l.setAttribute('stroke-width', '1.3');
+    l.setAttribute('opacity', '.5');
+    rain.appendChild(l);
+  }
+  for (let i = 0; i < 80; i++) {
+    const c = document.createElementNS(NS, 'circle');
+    const [x, y] = pick();
+    c.setAttribute('cx', x); c.setAttribute('cy', y);
+    c.setAttribute('r', (1.4 + Math.random() * 2.2).toFixed(1));
+    c.setAttribute('fill', '#ffffff'); c.setAttribute('opacity', '.85');
+    snow.appendChild(c);
+  }
+  let t = 0;
+  setInterval(() => {
+    t += 1;
+    [...rain.children].forEach((l, i) => { l.setAttribute('transform', `translate(${(Math.sin((t + i) * .2) * 1.5).toFixed(1)}, ${(t * 8 + i * 3) % 46})`); });
+    [...snow.children].forEach((c, i) => { c.setAttribute('transform', `translate(${(Math.sin((t + i) * .25) * 7).toFixed(1)}, ${(t * 1.5 + i * 2) % 54})`); });
+  }, 60);
+}
+
+/* ───────── 3. 热区与抽屉（数据在 room-data.js） ───────── */
+// 文件里定义的是默认值；标注模式改过的坐标存在 localStorage，按 id 合并。
+const DATA = window.ROOM_DATA || { hotspots: [], content: {} };
+const saved = JSON.parse(localStorage.getItem('room-hotspots') || 'null');
+let slots = DATA.hotspots.map(s => {
+  const hit = saved?.find(x => x.id === s.id);
+  return { ...s, rect: hit ? [...hit.rect] : [...s.rect] };
+});
+/* 内容从哪来随你：真实项目把 openSlot 里读 CONTENT 换成 fetch('/api/room/inspect?slot='+id) */
+const CONTENT = DATA.content;
+
+const hzLayer = document.getElementById('hz-layer');
+const hint = document.getElementById('hint');
+const drawer = document.getElementById('drawer');
+
+function drawSlots() {
+  hzLayer.innerHTML = '';
+  slots.forEach((s, idx) => {
+    const r = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    r.setAttribute('x', s.rect[0]); r.setAttribute('y', s.rect[1]);
+    r.setAttribute('width', s.rect[2]); r.setAttribute('height', s.rect[3]);
+    r.setAttribute('class','hz');
+    r.dataset.id = s.id;
+    r.addEventListener('mousemove', (e) => {
+      hint.textContent = s.label;
+      hint.style.left = (e.offsetX + 14) + 'px';
+      hint.style.top = (e.offsetY + 12) + 'px';
+      hint.style.opacity = 1;
+    });
+    r.addEventListener('mouseleave', () => { hint.style.opacity = 0; });
+    r.addEventListener('click', () => {
+      if (art.classList.contains('calib')) selectSlot(idx);
+      else openSlot(s, s.rect);
+    });
+    hzLayer.appendChild(r);
+  });
+}
+
+function openSlot(s, rect) {
+  if (s.id === 'shelf') { openLibrary(); return; }
+  if (s.id === 'desk')  { openTodo();    return; }
+  const data = CONTENT[s.id] || { title:s.label, sub:'这里还空着', lines:[] };
+  document.getElementById('d-title').textContent = data.title;
+  document.getElementById('d-sub').textContent = data.sub;
+  document.getElementById('d-body').innerHTML = data.lines
+    .map(([k,v]) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`).join('');
+  drawer.style.display = 'block';
+  // 抽屉别贴在鼠标下面：热区在右半边就放左边
+  const box = art.getBoundingClientRect();
+  const cx = (rect[0] + rect[2]/2) / 1536 * box.width;
+  drawer.style.left = (cx > box.width/2 ? 20 : Math.max(12, box.width - 292)) + 'px';
+  drawer.style.top = '14%';
+}
+
+/* ───────── 4. 控件 ───────── */
+document.querySelectorAll('[data-period]').forEach(btn => {
+  btn.onclick = () => {
+    auto = false; manualPeriod = btn.dataset.period;
+    document.querySelectorAll('[data-period]').forEach(b => b.classList.toggle('on', b === btn));
+    document.getElementById('btn-auto').classList.remove('on');
+    repaint();
+  };
+});
+document.getElementById('btn-auto').onclick = (e) => {
+  auto = true; manualPeriod = null;
+  e.target.classList.add('on');
+  document.querySelectorAll('[data-period]').forEach(b => b.classList.remove('on'));
+  repaint();
+};
+document.querySelectorAll('[data-weather]').forEach(btn => {
+  btn.onclick = () => {
+    weather = btn.dataset.weather;
+    document.querySelectorAll('[data-weather]').forEach(b => b.classList.toggle('on', b === btn));
+    repaint();
+    girlWeatherReact();
+  };
+});
+document.getElementById('btn-lamp').onclick = (e) => {
+  lampOn = !lampOn;
+  e.target.classList.toggle('on', lampOn);
+  e.target.textContent = lampOn ? '关灯' : '开灯';
+  repaint();
+};
+document.getElementById('drawer-x').onclick = () => { drawer.style.display = 'none'; };
+
+/* 全屏：点右上角那个小方块 */
+const fsBtn = document.getElementById('btn-fs');
+fsBtn.onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+};
+document.addEventListener('fullscreenchange', () => {
+  fsBtn.textContent = document.fullscreenElement ? '⤡' : '⛶';
+});
+
+/* ───────── 5. 标注模式 ───────── */
+function enableDrag() {
+  [...hzLayer.children].forEach((r, idx) => {
+    r.addEventListener('mousedown', (down) => {
+      if (!art.classList.contains('calib')) return;
+      down.preventDefault();
+      selectSlot(idx);
+      const s = slots[idx];
+      const start = [down.clientX, down.clientY];
+      const orig = [...s.rect];
+      const k = svg.getBoundingClientRect().width / 1536;   // 屏幕像素 → viewBox 像素
+      const move = (mv) => {
+        s.rect = [orig[0] + (mv.clientX-start[0])/k, orig[1] + (mv.clientY-start[1])/k, orig[2], orig[3]];
+        r.setAttribute('x', s.rect[0]); r.setAttribute('y', s.rect[1]);
+        renderGrips();
+        showCoords();
+      };
+      const up = () => {
+        document.removeEventListener('mousemove', move);
+        document.removeEventListener('mouseup', up);
+        s.rect = s.rect.map(v => Math.round(v));
+        localStorage.setItem('room-hotspots', JSON.stringify(slots));
+        showCoords();
+      };
+      document.addEventListener('mousemove', move);
+      document.addEventListener('mouseup', up);
+    });
+  });
+}
+document.getElementById('btn-calib').onclick = (e) => {
+  const on = art.classList.toggle('calib');
+  e.target.classList.toggle('on', on);
+  e.target.textContent = on ? '退出标注' : '标注模式';
+  if (on) selectSlot(0);
+  else { selected = null; renderGrips(); repaint(); }
+};
+
+/* 选中一个热区 → 方向键微调 1px（Shift 10px）、拖四角改大小，改一次存一次 */
+let selected = null;
+const gripLayer = document.getElementById('grip-layer');
+const CORNERS = [['nw',-1,-1], ['ne',1,-1], ['sw',-1,1], ['se',1,1]];
+
+function selectSlot(idx) {
+  selected = idx;
+  [...hzLayer.children].forEach((r, i) => r.classList.toggle('sel', i === idx));
+  renderGrips();
+  showCoords();
+}
+
+/* 选中那块的四角各放一个小圆点，拖它改宽高 */
+function renderGrips() {
+  gripLayer.innerHTML = '';
+  if (!art.classList.contains('calib') || selected == null) return;
+  const [x, y, w, h] = slots[selected].rect;
+  CORNERS.forEach(([name, sx, sy]) => {
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    g.setAttribute('cx', sx < 0 ? x : x + w);
+    g.setAttribute('cy', sy < 0 ? y : y + h);
+    g.setAttribute('r', 15);
+    g.setAttribute('class', 'grip');
+    g.style.cursor = sx * sy > 0 ? 'nwse-resize' : 'nesw-resize';
+    g.addEventListener('mousedown', (down) => startResize(down, sx, sy));
+    gripLayer.appendChild(g);
+  });
+}
+
+function startResize(down, sx, sy) {
+  if (selected == null) return;
+  down.preventDefault();
+  down.stopPropagation();
+  const s = slots[selected];
+  const r = hzLayer.children[selected];
+  const start = [down.clientX, down.clientY];
+  const orig = [...s.rect];
+  const k = svg.getBoundingClientRect().width / 1536;   // 屏幕像素 → viewBox 像素
+  const move = (mv) => {
+    const dx = (mv.clientX - start[0]) / k, dy = (mv.clientY - start[1]) / k;
+    let [x, y, w, h] = orig;
+    if (sx < 0) { x = orig[0] + dx; w = orig[2] - dx; } else { w = orig[2] + dx; }
+    if (sy < 0) { y = orig[1] + dy; h = orig[3] - dy; } else { h = orig[3] + dy; }
+    const MIN = 60;
+    if (w < MIN) { if (sx < 0) x = orig[0] + orig[2] - MIN; w = MIN; }
+    if (h < MIN) { if (sy < 0) y = orig[1] + orig[3] - MIN; h = MIN; }
+    s.rect = [x, y, w, h];
+    r.setAttribute('x', x); r.setAttribute('y', y);
+    r.setAttribute('width', w); r.setAttribute('height', h);
+    renderGrips();
+    showCoords();
+  };
+  const up = () => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    s.rect = s.rect.map(v => Math.round(v));
+    r.setAttribute('x', s.rect[0]); r.setAttribute('y', s.rect[1]);
+    r.setAttribute('width', s.rect[2]); r.setAttribute('height', s.rect[3]);
+    localStorage.setItem('room-hotspots', JSON.stringify(slots));
+    renderGrips();
+    showCoords();
+  };
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
+}
+function showCoords() {
+  if (selected == null) return;
+  const s = slots[selected];
+  document.getElementById('status').textContent =
+    `${s.label} · ${s.rect.map(v => Math.round(v)).join(', ')}`;
+}
+document.addEventListener('keydown', (e) => {
+  if (!art.classList.contains('calib') || selected == null) return;
+  const step = e.shiftKey ? 10 : 1;
+  const d = { ArrowLeft:[-step,0], ArrowRight:[step,0], ArrowUp:[0,-step], ArrowDown:[0,step] }[e.key];
+  if (!d) return;
+  e.preventDefault();
+  const s = slots[selected];
+  s.rect = [s.rect[0] + d[0], s.rect[1] + d[1], s.rect[2], s.rect[3]];
+  const r = hzLayer.children[selected];
+  r.setAttribute('x', s.rect[0]); r.setAttribute('y', s.rect[1]);
+  localStorage.setItem('room-hotspots', JSON.stringify(slots));
+  renderGrips();
+  showCoords();
+});
+
+
+/* ───────── 6. 书架：名著名言 + 待办 ───────── */
+/* 自己加的书存 localStorage，和内置书库合并展示 */
+const USER_BOOKS_KEY = 'room-books';
+let userBooks = [];
+try { userBooks = JSON.parse(localStorage.getItem(USER_BOOKS_KEY) || '[]'); } catch (e) { userBooks = []; }
+const saveUserBooks = () => localStorage.setItem(USER_BOOKS_KEY, JSON.stringify(userBooks));
+
+function mergeBooks() {
+  const seen = new Map();
+  const push = src => {
+    const k = src.title;
+    if (!seen.has(k)) {
+      seen.set(k, { title: src.title, author: src.author || '',
+                    quotes: [...(src.quotes || [])], mine: !!src.mine });
+    } else {
+      const cur = seen.get(k);
+      if (!cur.author && src.author) cur.author = src.author;
+      (src.quotes || []).forEach(q => { if (!cur.quotes.includes(q)) cur.quotes.push(q); });
+    }
+  };
+  (window.CLASSICS || []).forEach(push);
+  ((window.ROOM_DATA && window.ROOM_DATA.classics) || []).forEach(push);
+  userBooks.forEach(push);
+  return [...seen.values()];
+}
+let BOOKS = mergeBooks();
+const libEl = document.getElementById('lib');
+let bookIdx = Math.floor(Math.random() * Math.max(1, BOOKS.length));
+
+function renderBook() {
+  if (!BOOKS.length) { document.getElementById('bk-title').textContent = '还没放书'; return; }
+  bookIdx = ((bookIdx % BOOKS.length) + BOOKS.length) % BOOKS.length;
+  const b = BOOKS[bookIdx];
+  document.getElementById('bk-title').textContent = '《' + b.title + '》';
+  document.getElementById('bk-author').textContent = b.author || '佚名';
+  document.getElementById('bk-quotes').innerHTML =
+    b.quotes.map(q => '<div class="q">' + q + '</div>').join('');
+  document.getElementById('btn-del-book').style.display = b.mine ? 'inline' : 'none';
+  if (window.renderNote) window.renderNote();
+  const mineCount = BOOKS.filter(x => x.mine).length;
+  document.getElementById('bk-count').textContent =
+    '共 ' + BOOKS.length + ' 本' + (mineCount ? ' · 我的 ' + mineCount : '');
+}
+
+function openLibrary() {
+  document.getElementById('drawer').style.display = 'none';
+  document.getElementById('todo').style.display = 'none';
+  document.getElementById('bk-count').textContent = '共 ' + BOOKS.length + ' 本';
+  libEl.style.display = 'block';
+  const box = art.getBoundingClientRect();
+  libEl.style.left = Math.max(12, box.width - 352) + 'px';
+  libEl.style.top = '10%';
+  renderBook();
+  renderTodos();
+}
+
+document.getElementById('lib-x').onclick = () => { libEl.style.display = 'none'; };
+document.getElementById('btn-next-book').onclick = () => {
+  bookIdx = (bookIdx + 1) % BOOKS.length;
+  renderBook();
+};
+
+const formEl = document.getElementById('book-form');
+const bodyEl = document.getElementById('bk-body');
+function showForm(show) {
+  formEl.style.display = show ? 'block' : 'none';
+  bodyEl.style.display = show ? 'none' : 'block';
+  if (show) setTimeout(() => document.getElementById('bf-title').focus(), 40);
+}
+document.getElementById('btn-add-book').onclick = () => showForm(true);
+document.getElementById('bf-cancel').onclick = () => showForm(false);
+
+document.getElementById('bf-save').onclick = () => {
+  const title = document.getElementById('bf-title').value.trim();
+  const author = document.getElementById('bf-author').value.trim();
+  const quotes = document.getElementById('bf-quotes').value
+    .split('\n').map(x => x.trim()).filter(Boolean).slice(0, 6);
+  if (!title) { alert('书名不能为空'); return; }
+  if (!quotes.length) { alert('至少写一句名言'); return; }
+  userBooks.push({ title, author, quotes, mine: true });
+  saveUserBooks();
+  BOOKS = mergeBooks();
+  bookIdx = BOOKS.findIndex(b => b.title === title);
+  ['bf-title', 'bf-author', 'bf-quotes'].forEach(id => { document.getElementById(id).value = ''; });
+  showForm(false);
+  renderBook();
+};
+
+document.getElementById('btn-del-book').onclick = () => {
+  const b = BOOKS[bookIdx];
+  if (!b || !b.mine) return;
+  if (!confirm('删掉《' + b.title + '》？')) return;
+  userBooks = userBooks.filter(x => x.title !== b.title);
+  saveUserBooks();
+  BOOKS = mergeBooks();
+  bookIdx = 0;
+  renderBook();
+};
+/* 桌子 -> 待办抽屉 */
+function openTodo() {
+  document.getElementById('drawer').style.display = 'none';
+  libEl.style.display = 'none';
+  const t = document.getElementById('todo');
+  const box = art.getBoundingClientRect();
+  t.style.left = Math.max(12, box.width - 352) + 'px';
+  t.style.top = '12%';
+  t.style.display = 'block';
+  renderTodos();
+  setTimeout(() => document.getElementById('todo-input').focus(), 60);
+}
+document.getElementById('todo-x').onclick = () => { document.getElementById('todo').style.display = 'none'; };
+
+/* 待办：存 localStorage */
+const TODO_KEY = 'room-todos';
+let todos = [];
+try { todos = JSON.parse(localStorage.getItem(TODO_KEY) || '[]'); } catch (e) { todos = []; }
+const saveTodos = () => localStorage.setItem(TODO_KEY, JSON.stringify(todos));
+const esc = t => t.replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+function renderTodos() {
+  const list = document.getElementById('todo-list');
+  list.innerHTML = todos.length
+    ? todos.map((t, i) =>
+        '<li class="' + (t.done ? 'done' : '') + '">' +
+          '<input type="checkbox" data-i="' + i + '"' + (t.done ? ' checked' : '') + '>' +
+          '<span>' + esc(t.text) + '</span>' +
+          '<b class="del" data-del="' + i + '">×</b>' +
+        '</li>').join('')
+    : '<li class="empty">还没有待办，写一条吧</li>';
+  const done = todos.filter(t => t.done).length;
+  const cnt = document.getElementById('todo-count');
+  if (cnt) cnt.textContent = todos.length ? done + '/' + todos.length : '';
+  const stat = document.getElementById('todo-stat');
+  if (stat) stat.textContent = todos.length ? done + ' / ' + todos.length + ' 已完成' : '还没有待办';
+  if (window.renderNote) window.renderNote();
+}
+
+function addTodo() {
+  const inp = document.getElementById('todo-input');
+  const text = inp.value.trim();
+  if (!text) return;
+  todos.push({ text, done: false, ts: Date.now() });
+  inp.value = '';
+  saveTodos();
+  renderTodos();
+}
+document.getElementById('todo-add').onclick = addTodo;
+document.getElementById('todo-input').addEventListener('keydown', e => { if (e.key === 'Enter') addTodo(); });
+document.getElementById('todo-list').addEventListener('click', e => {
+  const del = e.target.closest('[data-del]');
+  if (del) { todos.splice(+del.dataset.del, 1); saveTodos(); renderTodos(); return; }
+  const cb = e.target.closest('input[type=checkbox]');
+  if (cb) { todos[+cb.dataset.i].done = cb.checked; saveTodos(); renderTodos(); }
+});
+
+/* ───────── 7. 专注（25 分钟番茄钟） ───────── */
+const FOCUS_KEY = 'room-focus';
+const POMO_SEC = 25 * 60;
+const todayStr = () => { const d = new Date(); return d.getFullYear() + '-' +
+  String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+function loadFocus() {
+  let o = {};
+  try { o = JSON.parse(localStorage.getItem(FOCUS_KEY) || '{}'); } catch (e) {}
+  return o.date === todayStr() ? o : { date: todayStr(), total: 0 };
+}
+let focus = loadFocus(), focusStart = null, focusTick = null;
+const focusBtn = document.getElementById('btn-focus');
+const mmss = sec => String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(Math.floor(sec % 60)).padStart(2, '0');
+const saveFocus = () => { focus.date = todayStr(); localStorage.setItem(FOCUS_KEY, JSON.stringify(focus)); };
+
+function paintFocus() {
+  const live = focusStart ? Math.floor((Date.now() - focusStart) / 1000) : 0;
+  if (focusStart) {
+    focusBtn.textContent = mmss(Math.max(0, POMO_SEC - live)) + ' 结束';
+    document.getElementById('focus-note').textContent =
+      '今日 ' + Math.floor((focus.total + live) / 60) + ' 分';
+  } else {
+    focusBtn.textContent = '专注';
+    document.getElementById('focus-note').textContent = '今日 ' + Math.floor(focus.total / 60) + ' 分';
+  }
+  focusBtn.classList.toggle('on', !!focusStart);
+}
+
+function stopFocus(withSave) {
+  if (!focusStart) return;
+  if (withSave) { focus.total += Math.floor((Date.now() - focusStart) / 1000); saveFocus(); }
+  focusStart = null;
+  clearInterval(focusTick); focusTick = null;
+  paintFocus();
+  if (typeof applyAutoPose === 'function') applyAutoPose(currentPeriodId);
+}
+
+focusBtn.onclick = () => {
+  if (focusStart) { stopFocus(true); return; }          // 提前结束，记已专注的时间
+  focusStart = Date.now();
+  focusTick = setInterval(() => {
+    paintFocus();
+    if (Date.now() - focusStart >= POMO_SEC * 1000) {   // 25 分钟做完
+      focus.total += POMO_SEC;
+      saveFocus();
+      stopFocus(false);
+      if (typeof showSay === 'function') {
+        showSay('25 分钟到啦，休息一下。<span class="src">— 她合上电脑</span>');
+      }
+    }
+  }, 1000);
+  paintFocus();
+  if (typeof applyAutoPose === 'function') applyAutoPose(currentPeriodId);
+};
+paintFocus();
+
+/* ───────── 8. 鲸鱼娘：站位 + 动作 ───────── */
+/* x / y 是她在底图 viewBox（1536×1024）里的**脚底**坐标；h 是她占房间高度的百分比 */
+/* 每个动作都标了「姿态」和「该在哪」，配错会一眼看出来：
+ *   stand  = 站着，只能落在空地（地板 / 地毯）
+ *   sit    = 坐着，只能落在椅子、桌前
+ *   lie    = 躺着，只能落在床上
+ *   walk   = 走路，只在进场时用（internal，不进切换循环）
+ */
+const GIRL_POSES = [
+  { id: 'idle',    file: 'assets/girl/idle.webm',    x: 768,  y: 986, h: 33, name: '站着发呆',   posture: 'stand', where: 'floor' },
+  { id: 'stretch', file: 'assets/girl/stretch.webm', x: 880,  y: 934, h: 32, name: '伸个懒腰',   posture: 'stand', where: 'floor' },
+  { id: 'snack',   file: 'assets/girl/snack.webm',   x: 1046, y: 890, h: 30, name: '吃小鱼干',   posture: 'stand', where: 'floor' },
+  { id: 'doze',    file: 'assets/girl/sleep.webm',   x: 560,  y: 946, h: 27, name: '困得打盹',   posture: 'stand', where: 'floor' },
+  { id: 'window',  file: 'assets/girl/window.webm',  x: 1206, y: 742, h: 28, name: '看看天气',   posture: 'stand', where: 'floor' },
+  { id: 'focus',   file: 'assets/girl/read.webm',    x: 906,  y: 726, h: 26, name: '桌前认真工作', posture: 'sit',   where: 'desk'  },
+  { id: 'bed',     file: 'assets/girl/bed.webm',     x: 498,  y: 762, h: 26, name: '床上睡觉',   posture: 'lie',   where: 'bed'   },
+  { id: 'walk',    file: 'assets/girl/walk.webm',    x: 30,   y: 1010, h: 26, name: '走进来',     posture: 'walk',
+    where: 'door', internal: true },
+];
+const girlEl = document.getElementById('girl');
+let girlIdx = 0;
+let placing = false;
+
+/* 拖出来的位置存本地，按动作 id 记 */
+const GIRL_POS_KEY = 'room-girl-pos';
+let girlPos = {};
+try { girlPos = JSON.parse(localStorage.getItem(GIRL_POS_KEY) || '{}'); } catch (e) { girlPos = {}; }
+GIRL_POSES.forEach(p => {
+  const v = girlPos[p.id];
+  if (v && typeof v.x === 'number') { p.x = v.x; p.y = v.y; p.h = v.h; }
+});
+function saveGirlPos() {
+  const p = GIRL_POSES[girlIdx];
+  girlPos[p.id] = { x: p.x, y: p.y, h: p.h };
+  localStorage.setItem(GIRL_POS_KEY, JSON.stringify(girlPos));
+  const st = document.getElementById('status');
+  if (placing && st) st.textContent = `${p.name} · ${p.x}, ${p.y}, ${p.h}%`;
+}
+
+function setGirl(i) {
+  girlIdx = ((i % GIRL_POSES.length) + GIRL_POSES.length) % GIRL_POSES.length;
+  const p = GIRL_POSES[girlIdx];
+  girlEl.style.left = (p.x / 1536 * 100).toFixed(3) + '%';
+  girlEl.style.top = (p.y / 1024 * 100).toFixed(3) + '%';
+  girlEl.style.height = p.h + '%';
+  girlEl.title = p.name + '（点一下听她说话，双击换动作）';
+  document.getElementById('say').classList.remove('on');
+  if (girlEl.getAttribute('src') !== p.file) girlEl.src = p.file;
+  girlEl.play().catch(() => {});
+}
+
+const poseParam = new URLSearchParams(location.search).get('pose');
+let poseLocked = false;   // ?pose= 时锁住自动状态
+if (poseParam) {
+  const k = GIRL_POSES.findIndex(p => p.id === poseParam);
+  if (k >= 0) { girlIdx = k; poseLocked = true; }
+}
+/* 点她 = 说一句书库里的话；双击 = 换动作 */
+const sayEl = document.getElementById('say');
+let sayTimer = null, lastQuote = '';
+function sayQuote() {
+  const pool = BOOKS.filter(b => b.quotes && b.quotes.length);
+  if (!pool.length) return;
+  let b, q, guard = 0;
+  do {
+    b = pool[Math.floor(Math.random() * pool.length)];
+    q = b.quotes[Math.floor(Math.random() * b.quotes.length)];
+  } while (q === lastQuote && ++guard < 8);
+  lastQuote = q;
+  showSay(q + '<span class="src">— 《' + b.title + '》' +
+    (b.author ? ' · ' + b.author : '') + '</span>');
+}
+
+function showSay(html) {
+  sayEl.innerHTML = html;
+  const p = GIRL_POSES[girlIdx];
+  sayEl.style.left = (p.x / 1536 * 100) + '%';
+  sayEl.style.top = 'calc(' + (p.y / 1024 * 100) + '% - ' + p.h + '% - 14px)';
+  sayEl.classList.add('on');
+  clearTimeout(sayTimer);
+  sayTimer = setTimeout(() => sayEl.classList.remove('on'), 7000);
+}
+
+/* 天气变化 -> 她自己去窗边看看，并说一句 */
+const WEATHER_LINES = {
+  snow: ['下雪了。', '外面在下雪，窗玻璃上有一层白。', '雪天最适合把手藏进袖子里。'],
+  rain: ['下雨了，窗户上起了雾。', '雨声有点大，适合发一会儿呆。'],
+  clear: ['天晴了。', '云散了。']
+};
+function girlWeatherReact() {
+  if (placing) return;
+  const targetId = weather === 'clear' ? 'idle' : 'window';
+  const k = GIRL_POSES.findIndex(p => p.id === targetId);
+  if (k < 0) return;
+  const moved = k !== girlIdx;
+  if (moved) setGirl(k);
+  const lines = WEATHER_LINES[weather] || [];
+  if (!lines.length) return;
+  const text = lines[Math.floor(Math.random() * lines.length)];
+  if (moved) setTimeout(() => showSay(text + '<span class="src">— 她看着窗外说</span>'), 850);
+  else showSay(text + '<span class="src">— 她看着窗外说</span>');
+}
+
+let feedTimer = null;
+document.getElementById('btn-feed').onclick = () => {
+  const k = GIRL_POSES.findIndex(x => x.id === 'snack');
+  if (k < 0) return;
+  setGirl(k);
+  autoTarget = 'snack';                 // 让自动状态之后能把她拉回去
+  const lines = ['谢谢！', '是小鱼干的味道。', '我开动了。'];
+  showSay(lines[Math.floor(Math.random() * lines.length)] +
+          '<span class="src">— 她接过零食</span>');
+  clearTimeout(feedTimer);
+  feedTimer = setTimeout(() => {
+    if (typeof applyAutoPose === 'function') applyAutoPose(currentPeriodId);
+  }, 9000);
+};
+
+girlEl.onclick = () => { if (!placing) sayQuote(); };
+function nextPose() {
+  let i = girlIdx;
+  for (let n = 0; n < GIRL_POSES.length; n++) {
+    i = (i + 1) % GIRL_POSES.length;
+    if (!GIRL_POSES[i].internal) break;
+  }
+  setGirl(i);
+}
+girlEl.ondblclick = () => { if (!placing) nextPose(); };
+
+/* 摆放模式：按住拖动改脚底位置，滚轮改高度，轻点换动作 */
+girlEl.addEventListener('pointerdown', e => {
+  if (!placing) return;
+  e.preventDefault();
+  try { girlEl.setPointerCapture(e.pointerId); } catch (err) {}
+  const box = art.getBoundingClientRect();
+  const startX = e.clientX, startY = e.clientY;
+  let moved = false;
+
+  const move = ev => {
+    if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) > 3) moved = true;
+    const p = GIRL_POSES[girlIdx];
+    p.x = Math.round((ev.clientX - box.left) / box.width * 1536);
+    p.y = Math.round((ev.clientY - box.top) / box.height * 1024);
+    girlEl.style.left = (p.x / 1536 * 100).toFixed(3) + '%';
+    girlEl.style.top = (p.y / 1024 * 100).toFixed(3) + '%';
+    saveGirlPos();
+  };
+  const up = () => {
+    girlEl.removeEventListener('pointermove', move);
+    girlEl.removeEventListener('pointerup', up);
+    if (!moved) nextPose();             // 没拖动就算点击，换下一个动作
+    saveGirlPos();
+  };
+  girlEl.addEventListener('pointermove', move);
+  girlEl.addEventListener('pointerup', up);
+});
+
+girlEl.addEventListener('wheel', e => {
+  if (!placing) return;
+  e.preventDefault();
+  const p = GIRL_POSES[girlIdx];
+  p.h = Math.min(60, Math.max(12, p.h + (e.deltaY < 0 ? 1 : -1)));
+  girlEl.style.height = p.h + '%';
+  saveGirlPos();
+}, { passive: false });
+
+/* 摆放模式下方向键微调 1px（Shift 10px） */
+document.addEventListener('keydown', e => {
+  if (!placing) return;
+  const step = e.shiftKey ? 10 : 1;
+  const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+  if (!d) return;
+  e.preventDefault();
+  const p = GIRL_POSES[girlIdx];
+  p.x += d[0]; p.y += d[1];
+  girlEl.style.left = (p.x / 1536 * 100).toFixed(3) + '%';
+  girlEl.style.top = (p.y / 1024 * 100).toFixed(3) + '%';
+  saveGirlPos();
+});
+
+document.getElementById('btn-place').onclick = e => {
+  placing = !placing;
+  art.classList.toggle('placing', placing);
+  art.style.transform = '';
+  e.target.classList.toggle('on', placing);
+  e.target.textContent = placing ? '退出摆放' : '摆放她';
+  if (placing) {
+    const p = GIRL_POSES[girlIdx];
+    document.getElementById('status').textContent = `${p.name} · ${p.x}, ${p.y}, ${p.h}%`;
+  } else {
+    autoTarget = GIRL_POSES[girlIdx].id;   // 记住你摆的结果，等下次状态变化再管
+    repaint();
+  }
+};
+girlEl.onerror = () => { girlEl.style.display = 'none'; };
+/* ───────── 9. 自动状态：时间 / 专注 决定她在干嘛 ───────── */
+const AUTO_BY_PERIOD = { dawn: 'idle', noon: 'idle', afternoon: 'idle', night: 'bed' };
+let autoTarget = '';
+let entering = false;
+
+function applyAutoPose(periodId) {
+  if (placing || entering || poseLocked) return;   // 摆放模式 / 入场动画 / 调试锁 期间不抢
+  const target = focusStart ? 'focus' : (AUTO_BY_PERIOD[periodId] || 'idle');
+  if (target === autoTarget) return;         // 只在状态变化时切
+  autoTarget = target;
+  const k = GIRL_POSES.findIndex(x => x.id === target);
+  if (k >= 0) setGirl(k);
+}
+
+/* 开场：先让她从画面左侧“走进来”，再回到当前状态该在的位置 */
+if (!poseParam && GIRL_POSES.some(x => x.id === 'walk')) {
+  entering = true;
+  girlIdx = GIRL_POSES.findIndex(x => x.id === 'walk');
+  setGirl(girlIdx);
+  setTimeout(() => {
+    entering = false;
+    autoTarget = 'walk';                    // 让她从门口走到该在的地方
+    if (typeof applyAutoPose === 'function') applyAutoPose(currentPeriodId);
+  }, 1500);
+} else {
+  setGirl(girlIdx);
+}
+
+/* ───────── 9.5 氛围：浮尘 + 倒数日 ───────── */
+function makeDust() {
+  const g = document.getElementById('dust');
+  if (!g) return;
+  const NS = 'http://www.w3.org/2000/svg';
+  for (let i = 0; i < 26; i++) {
+    const c = document.createElementNS(NS, 'circle');
+    c.setAttribute('cx', (640 + Math.random() * 620).toFixed(0));
+    c.setAttribute('cy', (300 + Math.random() * 640).toFixed(0));
+    c.setAttribute('r', (2.6 + Math.random() * 3).toFixed(1));
+    c.setAttribute('fill', '#ffe6b8');
+    c.setAttribute('opacity', (0.6 + Math.random() * 0.35).toFixed(2));
+    c.setAttribute('class', 'mote');
+    c.style.animationDelay = (Math.random() * 10).toFixed(1) + 's';
+    c.style.animationDuration = (8 + Math.random() * 9).toFixed(1) + 's';
+    g.appendChild(c);
+  }
+}
+
+/* 倒数日 / 纪念日 */
+const CD_KEY = 'room-countdown';
+let cd = null;
+try { cd = JSON.parse(localStorage.getItem(CD_KEY) || 'null'); } catch (e) { cd = null; }
+const cdEl = document.getElementById('countdown');
+const cdEdit = document.getElementById('cd-edit');
+
+function renderCountdown() {
+  if (!cd || !cd.date) { cdEl.textContent = '＋ 倒数日'; cdEl.classList.add('off'); return; }
+  cdEl.classList.remove('off');
+  const [y, m, d] = cd.date.split('-').map(Number);
+  const target = new Date(y, m - 1, d);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const days = Math.round((target - today) / 86400000);
+  cdEl.textContent = days === 0 ? '今天是 ' + cd.label
+    : days > 0 ? '距 ' + cd.label + ' ' + days + ' 天'
+    : cd.label + ' 已过 ' + (-days) + ' 天';
+}
+
+cdEl.onclick = () => {
+  cdEdit.style.display = cdEdit.style.display === 'block' ? 'none' : 'block';
+  if (cd && cd.date) { document.getElementById('cd-label').value = cd.label; document.getElementById('cd-date').value = cd.date; }
+  if (cdEdit.style.display === 'block') document.getElementById('cd-label').focus();
+};
+document.getElementById('cd-cancel').onclick = () => { cdEdit.style.display = 'none'; };
+document.getElementById('cd-save').onclick = () => {
+  const label = document.getElementById('cd-label').value.trim();
+  const date = document.getElementById('cd-date').value;
+  if (!label || !date) { cdEdit.style.display = 'none'; return; }
+  cd = { label, date };
+  localStorage.setItem(CD_KEY, JSON.stringify(cd));
+  cdEdit.style.display = 'none';
+  renderCountdown();
+};
+renderCountdown();
+
+/* 墙上的今日便签：把真实状态写进房间 */
+const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+function renderNote() {
+  const noteEl = document.getElementById('notecard');
+  if (!noteEl) return;
+  const d = new Date();
+  const dateStr = (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + WEEK[d.getDay()];
+  const doneN = todos.filter(t => t.done).length;
+  const focusMin = Math.floor(focus.total / 60) + (focusStart ? Math.floor((Date.now() - focusStart) / 60000) : 0);
+  const cur = BOOKS.length ? BOOKS[((bookIdx % BOOKS.length) + BOOKS.length) % BOOKS.length] : null;
+  const mineN = BOOKS.filter(b => b.mine).length;
+
+  noteEl.innerHTML =
+    '<span class="date">' + dateStr + (focusStart ? ' · 专注中' : '') + '</span>' +
+    '<div class="row"><span>待办</span><b>' + doneN + ' / ' + todos.length + '</b></div>' +
+    '<div class="row"><span>专注</span><b>' + focusMin + ' 分</b></div>' +
+    '<div class="row"><span>书架</span><b>' + BOOKS.length + ' 本' + (mineN ? '（+' + mineN + '）' : '') + '</b></div>' +
+    (cur ? '<div class="row"><span>在读</span><b>' + (cur.title.length > 6 ? cur.title.slice(0, 6) + '…' : cur.title) + '</b></div>' : '');
+}
+window.renderNote = renderNote;   // 全部初始化完成后再挂出去
+
+/* ───────── 9.6 视差：鼠标一动，各层按远近错开，房间有厚度 ───────── */
+let mouseX = 0, mouseY = 0, rafId = 0;
+const PARALLAX_ENABLED = false;   // ← 想重新开启就改成 true
+
+function parallaxOff() {
+  return art.classList.contains('calib') || placing || poseLocked;
+}
+
+function resetParallax() {
+  art.style.transform = '';
+  ['outside', 'dust'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.transform = '';
+  });
+  ['.beam', '.lamps', '.sheen'].forEach(sel => {
+    const el = document.querySelector(sel);
+    if (el) el.style.transform = '';
+  });
+  if (typeof girlEl !== 'undefined' && girlEl) girlEl.style.transform = 'translate(-50%, -100%)';
+}
+
+function applyParallax() {
+  rafId = 0;
+  if (!PARALLAX_ENABLED) { resetParallax(); return; }
+  if (parallaxOff()) return;
+  // 整块轻微看向鼠标（幅度很小，像端着一块板子）
+  art.style.transform =
+    'perspective(1600px) rotateY(' + (-mouseX * 1.15).toFixed(2) + 'deg)' +
+    ' rotateX(' + (mouseY * 0.85).toFixed(2) + 'deg)';
+
+  const shift = (el, k, extra) => {
+    if (!el) return;
+    const x = (mouseX * k).toFixed(2), y = (mouseY * k * 0.7).toFixed(2);
+    el.style.transform = (extra || '') + ' translate(' + x + 'px, ' + y + 'px)';
+    el.style.transformBox = 'view-box';
+  };
+  shift(document.getElementById('outside'), -5);
+  shift(document.querySelector('.beam'), 3);
+  shift(document.querySelector('.lamps'), 3);
+  shift(document.querySelector('.sheen'), 6);
+  shift(document.getElementById('dust'), 22);
+  if (typeof girlEl !== 'undefined' && girlEl) {
+    girlEl.style.transform =
+      'translate(-50%, -100%) translate(' + (mouseX * 14).toFixed(2) + 'px, ' +
+      (mouseY * 9).toFixed(2) + 'px)';
+  }
+}
+
+function scheduleParallax() {
+  if (!rafId) rafId = requestAnimationFrame(applyParallax);
+}
+
+art.addEventListener('pointermove', e => {
+  if (!PARALLAX_ENABLED || parallaxOff()) return;
+  const r = art.getBoundingClientRect();
+  mouseX = ((e.clientX - r.left) / r.width) * 2 - 1;
+  mouseY = ((e.clientY - r.top) / r.height) * 2 - 1;
+  scheduleParallax();
+});
+art.addEventListener('pointerleave', () => {
+  mouseX = mouseY = 0;
+  scheduleParallax();
+});
+
+/* ───────── 10. 启动 ───────── */
+particles();
+makeDust();
+renderCountdown();
+if (window.renderNote) window.renderNote();
+drawSlots();
+enableDrag();
+if (new URLSearchParams(location.search).get('calib') === '1') {
+  art.classList.add('calib');
+  const b = document.getElementById('btn-calib');
+  b.classList.add('on'); b.textContent = '退出标注';
+  selectSlot(0);
+}
+repaint();
+setInterval(() => { if (auto) repaint(); }, 60_000);
+</script>
+</body>
+</html>

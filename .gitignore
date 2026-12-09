@@ -1,0 +1,22 @@
+# 系统垃圾文件
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 编辑器的临时文件
+*.tmp
+*.bak
+*~
+.vscode/
+.idea/
+
+# 以后可能用到的（现在没有，先写好不碍事）
+node_modules/
+dist/
+build/
+.out/
+
+# 本地调试产物（工具生成的体检图，不用进仓库）
+screens/floor-sheen-check.png
+screens/parallax-diff.png
+screens/dust-zoom.png
